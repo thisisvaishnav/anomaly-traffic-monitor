@@ -197,7 +197,7 @@ class AnomalyDetector:
     def detect(self, X, feature_names=None):
         """
         Run combined detection using both methods.
-        A sample is flagged if EITHER method detects it as anomalous.
+        Uses a weighted anomaly score: samples above 0.5 combined score are flagged.
 
         Args:
             X (np.ndarray): Feature matrix.
@@ -212,15 +212,10 @@ class AnomalyDetector:
         threshold_res = self.detect_threshold(X, feature_names)
         cluster_res = self.detect_clustering(X)
 
-        # Combine: anomalous if either method flags it
         threshold_flags = threshold_res['sample_anomalous']
         cluster_flags = cluster_res['is_anomalous']
 
-        combined_flags = threshold_flags | cluster_flags
-        both_flags = threshold_flags & cluster_flags
-
         # Compute combined anomaly score
-        # Normalize: threshold score from deviations, cluster score from distances
         threshold_scores = threshold_res['anomaly_scores']
         cluster_scores = cluster_res['centroid_distances']
 
@@ -229,6 +224,11 @@ class AnomalyDetector:
         c_max = cluster_scores.max() if cluster_scores.max() > 0 else 1
 
         combined_scores = 0.5 * (threshold_scores / t_max) + 0.5 * (cluster_scores / c_max)
+
+        # Use score-based thresholding for combined decision
+        # Flagged if: (a) both methods agree, OR (b) combined score is high (> 0.5)
+        both_flags = threshold_flags & cluster_flags
+        combined_flags = both_flags | (combined_scores > 0.5)
 
         results = {
             'predictions': np.where(combined_flags, 'attack', 'normal'),
