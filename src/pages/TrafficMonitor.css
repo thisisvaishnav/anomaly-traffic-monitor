@@ -1,0 +1,147 @@
+.traffic-page {
+  display: flex;
+  flex-direction: column;
+}
+
+.page-header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.header-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.btn-capture-active {
+  background: linear-gradient(135deg, var(--accent-green), #00cc66);
+  color: #fff;
+  animation: glow-pulse 2s infinite;
+}
+
+/* Live stats bar */
+.traffic-live-stats {
+  display: flex;
+  gap: 24px;
+  padding: 14px 20px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius);
+  margin-top: 20px;
+}
+
+.live-stat {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-stat-icon {
+  color: var(--accent-blue);
+}
+
+.live-stat-label {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.live-stat-value {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* Table */
+.table-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 16px;
+}
+
+.filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  color: var(--text-secondary);
+}
+
+.filter-select {
+  padding: 6px 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+}
+
+.packet-table-wrapper {
+  max-height: 400px;
+  overflow-y: auto;
+}
+
+.row-anomaly {
+  background: rgba(255, 68, 102, 0.04) !important;
+}
+
+.row-anomaly:hover {
+  background: rgba(255, 68, 102, 0.08) !important;
+}
+
+.protocol-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(0, 212, 255, 0.1);
+  color: var(--accent-blue);
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-family: 'JetBrains Mono', monospace;
+}
+
+/* Legend items reuse */
+.chart-legend {
+  display: flex;
+  gap: 16px;
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.protocol-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 4px;
+}
+
+.protocol-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+}
+
+.protocol-name {
+  color: var(--text-secondary);
+  flex: 1;
+}
+
+.protocol-value {
+  color: var(--text-primary);
+  font-size: 0.75rem;
+}

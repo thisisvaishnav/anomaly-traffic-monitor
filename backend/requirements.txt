@@ -1,0 +1,22 @@
+# Anomaly-Based Network Traffic Monitoring System
+# BTP2CSE315 | IILM University | 2025-26
+
+# Core
+scapy==2.6.1              # Live packet capture and parsing
+pandas==2.2.3             # Data handling and manipulation
+numpy==1.26.4             # Numerical operations
+
+# Machine Learning
+scikit-learn==1.5.2       # K-Means clustering, metrics
+
+# Visualization
+matplotlib==3.9.2         # Traffic plots
+seaborn==0.13.2           # Statistical visualization
+
+# Web API
+flask==3.1.0              # REST API server
+flask-cors==5.0.0         # CORS for React frontend
+
+# Utilities
+joblib==1.4.2             # Model persistence (included with scikit-learn)
+python-dateutil==2.9.0    # Date handling

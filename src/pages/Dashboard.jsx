@@ -1,0 +1,275 @@
+import { useState, useEffect } from 'react';
+import { motion } from 'framer-motion';
+import {
+  Activity,
+  Wifi,
+  ShieldAlert,
+  AlertTriangle,
+  Cpu,
+  HardDrive,
+  MemoryStick,
+  Clock,
+  TrendingUp,
+  TrendingDown,
+  ArrowRight,
+} from 'lucide-react';
+import {
+  AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
+  ResponsiveContainer, PieChart, Pie, Cell,
+} from 'recharts';
+import { generateTrafficTimeSeries, generateProtocolDistribution, generateSystemHealth, generateAlerts } from '../data/mockData';
+import './Dashboard.css';
+
+const container = {
+  hidden: { opacity: 0 },
+  show: {
+    opacity: 1,
+    transition: { staggerChildren: 0.08 },
+  },
+};
+
+const item = {
+  hidden: { opacity: 0, y: 20 },
+  show: { opacity: 1, y: 0, transition: { duration: 0.4 } },
+};
+
+export default function Dashboard() {
+  const [trafficData, setTrafficData] = useState(generateTrafficTimeSeries());
+  const [protocolData] = useState(generateProtocolDistribution());
+  const [health, setHealth] = useState(generateSystemHealth());
+  const [alerts] = useState(generateAlerts(5));
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setTrafficData(generateTrafficTimeSeries());
+      setHealth(generateSystemHealth());
+    }, 5000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const stats = [
+    {
+      label: 'Packets / sec',
+      value: health.packetsProcessed.toLocaleString(),
+      icon: Activity,
+      color: 'blue',
+      change: '+12.4%',
+      up: true,
+    },
+    {
+      label: 'Active Connections',
+      value: health.activeConnections,
+      icon: Wifi,
+      color: 'green',
+      change: '+3.2%',
+      up: true,
+    },
+    {
+      label: 'Anomalies Detected',
+      value: health.anomaliesDetected,
+      icon: ShieldAlert,
+      color: 'amber',
+      change: '-5.1%',
+      up: false,
+    },
+    {
+      label: 'Alerts Today',
+      value: health.alertsToday,
+      icon: AlertTriangle,
+      color: 'red',
+      change: '+2.8%',
+      up: true,
+    },
+  ];
+
+  return (
+    <motion.div variants={container} initial="hidden" animate="show" className="dashboard-page">
+      <motion.div variants={item}>
+        <h1 className="page-title">Dashboard</h1>
+        <p className="page-subtitle">Real-time network traffic monitoring & anomaly detection overview</p>
+      </motion.div>
+
+      {/* Stats Grid */}
+      <motion.div variants={item} className="grid-4" style={{ marginTop: 24 }}>
+        {stats.map((s, i) => (
+          <div key={i} className="glass-card stat-card glass-card-glow">
+            <div className={`stat-icon ${s.color}`}>
+              <s.icon size={22} />
+            </div>
+            <div className="stat-info">
+              <div className="stat-label">{s.label}</div>
+              <div className="stat-value">{s.value}</div>
+              <div className={`stat-change ${s.up ? 'up' : 'down'}`}>
+                {s.up ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
+                {s.change}
+              </div>
+            </div>
+          </div>
+        ))}
+      </motion.div>
+
+      {/* Charts Row */}
+      <motion.div variants={item} className="grid-2-1" style={{ marginTop: 20 }}>
+        {/* Traffic Chart */}
+        <div className="glass-card chart-container">
+          <div className="chart-header">
+            <span className="chart-title">Live Traffic Volume</span>
+            <div className="chart-legend">
+              <span className="legend-item"><span className="legend-dot" style={{ background: '#00d4ff' }}></span>Packets</span>
+              <span className="legend-item"><span className="legend-dot" style={{ background: '#a855f7' }}></span>Baseline</span>
+            </div>
+          </div>
+          <ResponsiveContainer width="100%" height={280}>
+            <AreaChart data={trafficData}>
+              <defs>
+                <linearGradient id="packetGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#00d4ff" stopOpacity={0.3} />
+                  <stop offset="95%" stopColor="#00d4ff" stopOpacity={0} />
+                </linearGradient>
+                <linearGradient id="baselineGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#a855f7" stopOpacity={0.15} />
+                  <stop offset="95%" stopColor="#a855f7" stopOpacity={0} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(100,120,160,0.1)" />
+              <XAxis dataKey="time" tick={{ fill: '#8892a4', fontSize: 11 }} tickLine={false} axisLine={false} interval={9} />
+              <YAxis tick={{ fill: '#8892a4', fontSize: 11 }} tickLine={false} axisLine={false} width={50} />
+              <Tooltip
+                contentStyle={{
+                  background: 'rgba(12, 18, 34, 0.95)',
+                  border: '1px solid rgba(100,120,160,0.2)',
+                  borderRadius: 8,
+                  color: '#e2e8f0',
+                  fontSize: 12,
+                }}
+              />
+              <Area type="monotone" dataKey="baseline" stroke="#a855f7" strokeWidth={1.5} fill="url(#baselineGrad)" dot={false} />
+              <Area type="monotone" dataKey="packets" stroke="#00d4ff" strokeWidth={2} fill="url(#packetGrad)" dot={false} />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+
+        {/* Protocol Distribution */}
+        <div className="glass-card chart-container">
+          <div className="chart-header">
+            <span className="chart-title">Protocol Distribution</span>
+          </div>
+          <ResponsiveContainer width="100%" height={200}>
+            <PieChart>
+              <Pie
+                data={protocolData}
+                cx="50%"
+                cy="50%"
+                innerRadius={55}
+                outerRadius={80}
+                paddingAngle={3}
+                dataKey="value"
+                stroke="none"
+              >
+                {protocolData.map((entry, index) => (
+                  <Cell key={index} fill={entry.color} />
+                ))}
+              </Pie>
+              <Tooltip
+                contentStyle={{
+                  background: 'rgba(12, 18, 34, 0.95)',
+                  border: '1px solid rgba(100,120,160,0.2)',
+                  borderRadius: 8,
+                  color: '#e2e8f0',
+                  fontSize: 12,
+                }}
+              />
+            </PieChart>
+          </ResponsiveContainer>
+          <div className="protocol-legend">
+            {protocolData.map((p, i) => (
+              <div key={i} className="protocol-item">
+                <span className="legend-dot" style={{ background: p.color }}></span>
+                <span className="protocol-name">{p.name}</span>
+                <span className="protocol-value mono">{p.value}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </motion.div>
+
+      {/* Bottom Row */}
+      <motion.div variants={item} className="grid-2" style={{ marginTop: 20 }}>
+        {/* System Health */}
+        <div className="glass-card chart-container">
+          <div className="chart-header">
+            <span className="chart-title">System Health</span>
+            <div className="system-uptime">
+              <Clock size={14} />
+              <span className="mono">{health.uptime}</span>
+            </div>
+          </div>
+          <div className="health-metrics">
+            <div className="health-metric">
+              <div className="health-meta">
+                <Cpu size={16} className="health-icon" />
+                <span>CPU Usage</span>
+                <span className="mono health-pct">{health.cpu.toFixed(1)}%</span>
+              </div>
+              <div className="progress-bar">
+                <div className="progress-fill blue" style={{ width: `${health.cpu}%` }}></div>
+              </div>
+            </div>
+            <div className="health-metric">
+              <div className="health-meta">
+                <MemoryStick size={16} className="health-icon" />
+                <span>Memory</span>
+                <span className="mono health-pct">{health.memory.toFixed(1)}%</span>
+              </div>
+              <div className="progress-bar">
+                <div className="progress-fill green" style={{ width: `${health.memory}%` }}></div>
+              </div>
+            </div>
+            <div className="health-metric">
+              <div className="health-meta">
+                <HardDrive size={16} className="health-icon" />
+                <span>Disk</span>
+                <span className="mono health-pct">{health.disk.toFixed(1)}%</span>
+              </div>
+              <div className="progress-bar">
+                <div className="progress-fill amber" style={{ width: `${health.disk}%` }}></div>
+              </div>
+            </div>
+          </div>
+          <div className="health-stats-row">
+            <div className="health-stat">
+              <span className="health-stat-label">Detection Accuracy</span>
+              <span className="health-stat-value mono" style={{ color: 'var(--accent-green)' }}>{health.detectionAccuracy}%</span>
+            </div>
+            <div className="health-stat">
+              <span className="health-stat-label">False Positive Rate</span>
+              <span className="health-stat-value mono" style={{ color: 'var(--accent-amber)' }}>{health.falsePositiveRate}%</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Recent Alerts */}
+        <div className="glass-card chart-container">
+          <div className="chart-header">
+            <span className="chart-title">Recent Alerts</span>
+            <a href="/alerts" className="view-all-link">
+              View All <ArrowRight size={14} />
+            </a>
+          </div>
+          <div className="recent-alerts-list">
+            {alerts.map((alert, i) => (
+              <div key={i} className="alert-row">
+                <span className={`badge ${alert.severity}`}>{alert.severity}</span>
+                <div className="alert-row-info">
+                  <span className="alert-row-type">{alert.type}</span>
+                  <span className="alert-row-ip mono">{alert.sourceIP}</span>
+                </div>
+                <span className="alert-row-time mono">{alert.timestamp.split(', ')[1]}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </motion.div>
+    </motion.div>
+  );
+}
