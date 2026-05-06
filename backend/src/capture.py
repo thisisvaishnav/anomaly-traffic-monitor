@@ -73,6 +73,12 @@ def packet_dataframe_to_flows(packet_df: pd.DataFrame) -> pd.DataFrame:
     """
     Aggregate packet-level rows (from ``extract_features``) into flow-level rows
     compatible with the preprocessing pipeline (packet_count, byte_count, etc.).
+
+    Computes flow-level features used by the ML pipeline:
+    - syn_count / ack_count / syn_ack_ratio  → SYN flood detection
+    - failed_connections (RST count)         → Brute force detection
+    - dns_requests                           → DNS amplification detection
+    - tcp_flag_diversity                     → Suspicious behaviour detection
     """
     if packet_df.empty:
         return pd.DataFrame()
@@ -93,6 +99,18 @@ def packet_dataframe_to_flows(packet_df: pd.DataFrame) -> pd.DataFrame:
         if col not in df.columns:
             df[col] = ''
 
+    # ── TCP flag bitmask helpers ───────────────────────────────────────
+    _FLAG_MAP = {'F': 0x01, 'S': 0x02, 'R': 0x04, 'P': 0x08,
+                 'A': 0x10, 'U': 0x20, 'E': 0x40, 'C': 0x80}
+
+    def _flags_int(flags_str):
+        if not isinstance(flags_str, str):
+            return 0
+        val = 0
+        for ch in flags_str:
+            val |= _FLAG_MAP.get(ch, 0)
+        return val
+
     rows = []
     group_keys = ['src_ip', 'dst_ip', 'src_port', 'dst_port', 'protocol']
     for _, sub in df.groupby(group_keys, dropna=False):
@@ -108,13 +126,37 @@ def packet_dataframe_to_flows(packet_df: pd.DataFrame) -> pd.DataFrame:
         ttl_vals = sub['ttl'].dropna() if 'ttl' in sub.columns else pd.Series(dtype=float)
         ttl_mean = int(round(ttl_vals.mean())) if len(ttl_vals) > 0 else 64
 
+        # ── Flag-based features ────────────────────────────────────
+        syn_count = 0
+        ack_count = 0
+        rst_count = 0
+        unique_flags = set()
+
+        if 'flags' in sub.columns:
+            for f in sub['flags']:
+                bits = _flags_int(f)
+                if bits & 0x02:
+                    syn_count += 1
+                if bits & 0x10:
+                    ack_count += 1
+                if bits & 0x04:
+                    rst_count += 1
+                if isinstance(f, str) and f:
+                    unique_flags.update(f)
+
+        syn_ack_ratio = syn_count / (ack_count + 1)
+
+        # ── DNS requests ───────────────────────────────────────────
+        protocol_val = sub['protocol'].iloc[0]
+        dns_requests = int((sub['protocol'].str.upper() == 'DNS').sum()) if 'protocol' in sub.columns else 0
+
         rows.append({
             'timestamp': ts_max,
             'src_ip': sub['src_ip'].iloc[0],
             'dst_ip': sub['dst_ip'].iloc[0],
             'src_port': int(sub['src_port'].iloc[0]),
             'dst_port': int(sub['dst_port'].iloc[0]),
-            'protocol': sub['protocol'].iloc[0],
+            'protocol': protocol_val,
             'packet_size': int(round(sub['packet_size'].mean())) if 'packet_size' in sub.columns else 0,
             'ttl': ttl_mean,
             'flags': sub.sort_values('timestamp')['flags'].iloc[0]
@@ -123,6 +165,13 @@ def packet_dataframe_to_flows(packet_df: pd.DataFrame) -> pd.DataFrame:
             'packet_count': pkt_count,
             'byte_count': int(sub['packet_size'].sum()) if 'packet_size' in sub.columns else 0,
             'flow_duration': round(dur, 6),
+            # ── New flow-level features ───────────────────────────
+            'syn_count': syn_count,
+            'ack_count': ack_count,
+            'syn_ack_ratio': round(syn_ack_ratio, 4),
+            'failed_connections': rst_count,
+            'dns_requests': dns_requests,
+            'tcp_flag_diversity': len(unique_flags),
             'label': 'normal',
             'attack_type': 'none',
         })
