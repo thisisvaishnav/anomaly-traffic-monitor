@@ -167,6 +167,8 @@ pip install -r requirements.txt
 npm install
 ```
 
+Development builds load **`.env.development`**, which sets `VITE_API_URL=http://localhost:5001` so the UI talks to the Flask API on port **5001** (macOS often uses port 5000 for AirPlay). Override locally with `.env.local` if needed.
+
 ---
 
 ## 📖 Usage
@@ -207,7 +209,20 @@ python src/alerts.py --demo
 ### 5. Start Backend API
 
 ```bash
-python src/api_server.py --port 5000
+python src/api_server.py --port 5001
+```
+
+(On macOS, prefer port **5001** if **5000** is taken by AirPlay / Control Center.)
+
+**Live capture (Wi‑Fi default route), with `sudo`:** plain `sudo python` uses **system** Python, which usually does not have your `venv` packages (`numpy`, etc.). Use the venv interpreter’s full path (or the helper script):
+
+```bash
+# After creating venv and pip install -r requirements.txt (see Installation)
+USE_LIVE_WIFI_CAPTURE=1 sudo -E ./venv/bin/python src/api_server.py --port 5001
+
+# Or:
+chmod +x run_api_live.sh
+./run_api_live.sh --port 5001
 ```
 
 ### 6. Start Frontend Dashboard

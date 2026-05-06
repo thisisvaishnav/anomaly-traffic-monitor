@@ -360,9 +360,26 @@ class DataPreprocessor:
 # =============================================================================
 # Pipeline Function
 # =============================================================================
+def _run_preprocess_steps(preprocessor, output_path=None):
+    """
+    Clean, extract features, matrix + normalize after raw_df is set or file loaded.
+    """
+    preprocessor.clean_data()
+    preprocessor.extract_flow_features()
+
+    if output_path:
+        preprocessor.save_processed(filename=os.path.basename(output_path))
+
+    X, feature_names, labels = preprocessor.get_feature_matrix()
+    X_normalized = preprocessor.normalize_features(X)
+
+    logger.info("Preprocessing pipeline complete.")
+    return preprocessor, X_normalized, feature_names, labels
+
+
 def preprocess_pipeline(input_path, output_path=None):
     """
-    Run the full preprocessing pipeline.
+    Run the full preprocessing pipeline from a CSV path.
 
     Args:
         input_path (str): Path to raw CSV data.
@@ -372,28 +389,18 @@ def preprocess_pipeline(input_path, output_path=None):
         tuple: (preprocessor, feature_matrix, feature_names, labels)
     """
     preprocessor = DataPreprocessor()
-
-    # Step 1: Load
     preprocessor.load_data(input_path)
+    return _run_preprocess_steps(preprocessor, output_path=output_path)
 
-    # Step 2: Clean
-    preprocessor.clean_data()
 
-    # Step 3: Extract features
-    preprocessor.extract_flow_features()
-
-    # Step 4: Save processed data
-    if output_path:
-        preprocessor.save_processed(filename=os.path.basename(output_path))
-
-    # Step 5: Get feature matrix
-    X, feature_names, labels = preprocessor.get_feature_matrix()
-
-    # Step 6: Normalize
-    X_normalized = preprocessor.normalize_features(X)
-
-    logger.info("Preprocessing pipeline complete.")
-    return preprocessor, X_normalized, feature_names, labels
+def preprocess_from_dataframe(df, output_path=None):
+    """
+    Run the full preprocessing pipeline from an in-memory DataFrame (e.g. live capture).
+    """
+    preprocessor = DataPreprocessor()
+    preprocessor.raw_df = df.copy()
+    logger.info(f"Preprocessing from DataFrame: {len(preprocessor.raw_df)} rows")
+    return _run_preprocess_steps(preprocessor, output_path=output_path)
 
 
 # =============================================================================

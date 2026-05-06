@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import {
   Activity,
@@ -18,6 +18,7 @@ import {
   ResponsiveContainer, PieChart, Pie, Cell,
 } from 'recharts';
 import { generateTrafficTimeSeries, generateProtocolDistribution, generateSystemHealth, generateAlerts } from '../data/mockData';
+import { fetchApi } from '../config/api';
 import './Dashboard.css';
 
 const container = {
@@ -34,22 +35,95 @@ const item = {
 };
 
 export default function Dashboard() {
+  const [usingApi, setUsingApi] = useState(false);
   const [trafficData, setTrafficData] = useState(generateTrafficTimeSeries());
-  const [protocolData] = useState(generateProtocolDistribution());
+  const [protocolData, setProtocolData] = useState(generateProtocolDistribution());
   const [health, setHealth] = useState(generateSystemHealth());
-  const [alerts] = useState(generateAlerts(5));
+  const [alerts, setAlerts] = useState(generateAlerts(5));
+  const lastTotalRef = useRef(null);
+  const chartPointsRef = useRef([]);
+
+  const loadFromApi = useCallback(async () => {
+    try {
+      const [dash, status] = await Promise.all([
+        fetchApi('/api/dashboard'),
+        fetchApi('/api/status'),
+      ]);
+
+      setUsingApi(true);
+      const total = dash.stats?.total_packets ?? 0;
+      const now = Date.now();
+      const prev = lastTotalRef.current;
+      let pps = 0;
+      if (prev && now > prev.t) {
+        const dt = (now - prev.t) / 1000;
+        pps = Math.max(0, Math.round((total - prev.packets) / dt));
+      }
+      lastTotalRef.current = { t: now, packets: total };
+
+      const timeStr = new Date().toLocaleTimeString('en-US', {
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      const baseline = Math.max(0, Math.round(pps * 0.88));
+      chartPointsRef.current = [
+        ...chartPointsRef.current.slice(-59),
+        { time: timeStr, packets: pps || baseline || 120, baseline },
+      ];
+      setTrafficData([...chartPointsRef.current]);
+
+      setProtocolData(
+        Array.isArray(dash.protocol_distribution) && dash.protocol_distribution.length > 0
+          ? dash.protocol_distribution
+          : generateProtocolDistribution(),
+      );
+
+      setHealth((prev) => ({
+        ...prev,
+        packetsProcessed: total,
+        activeConnections: dash.stats?.active_connections ?? prev.activeConnections,
+        anomaliesDetected: dash.stats?.anomalies_detected ?? prev.anomaliesDetected,
+        alertsToday: dash.stats?.alerts_today ?? prev.alertsToday,
+        uptime: status?.uptime ?? prev.uptime,
+        detectionAccuracy: ((dash.detection_accuracy ?? 0) * 100).toFixed(1),
+        falsePositiveRate: ((dash.false_positive_rate ?? 0) * 100).toFixed(1),
+      }));
+
+      const rawAlerts = dash.recent_alerts;
+      if (Array.isArray(rawAlerts) && rawAlerts.length > 0) {
+        setAlerts(
+          rawAlerts.map((a) => ({
+            id: a.id,
+            severity: a.severity,
+            type: a.alert_type,
+            sourceIP: a.source_ip,
+            targetIP: a.target_ip,
+            timestamp: a.timestamp,
+          })),
+        );
+      }
+    } catch {
+      setUsingApi(false);
+      lastTotalRef.current = null;
+      chartPointsRef.current = [];
+      setTrafficData(generateTrafficTimeSeries());
+      setProtocolData(generateProtocolDistribution());
+      setHealth(generateSystemHealth());
+      setAlerts(generateAlerts(5));
+    }
+  }, []);
 
   useEffect(() => {
-    const interval = setInterval(() => {
-      setTrafficData(generateTrafficTimeSeries());
-      setHealth(generateSystemHealth());
-    }, 5000);
-    return () => clearInterval(interval);
-  }, []);
+    loadFromApi();
+    const id = setInterval(loadFromApi, 5000);
+    return () => clearInterval(id);
+  }, [loadFromApi]);
 
   const stats = [
     {
-      label: 'Packets / sec',
+      label: usingApi ? 'Total records' : 'Packets / sec',
       value: health.packetsProcessed.toLocaleString(),
       icon: Activity,
       color: 'blue',
@@ -257,16 +331,20 @@ export default function Dashboard() {
             </a>
           </div>
           <div className="recent-alerts-list">
-            {alerts.map((alert, i) => (
-              <div key={i} className="alert-row">
+            {alerts.map((alert, i) => {
+              const displayTime = alert.timestamp?.includes(', ')
+                ? alert.timestamp.split(', ')[1]
+                : (alert.timestamp || '').split(/\s+/).slice(1).join(' ') || alert.timestamp;
+              return (
+              <div key={alert.id || i} className="alert-row">
                 <span className={`badge ${alert.severity}`}>{alert.severity}</span>
                 <div className="alert-row-info">
                   <span className="alert-row-type">{alert.type}</span>
                   <span className="alert-row-ip mono">{alert.sourceIP}</span>
                 </div>
-                <span className="alert-row-time mono">{alert.timestamp.split(', ')[1]}</span>
+                <span className="alert-row-time mono">{displayTime}</span>
               </div>
-            ))}
+            );})}
           </div>
         </div>
       </motion.div>

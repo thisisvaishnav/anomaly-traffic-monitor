@@ -25,9 +25,14 @@ from flask_cors import CORS
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from capture import generate_sample_data
-from preprocess import DataPreprocessor, preprocess_pipeline
-from baseline import BaselineModel
+from capture import (
+    generate_sample_data,
+    PacketCapture,
+    get_default_capture_interface,
+    packet_dataframe_to_flows,
+    SCAPY_AVAILABLE,
+)
+from preprocess import preprocess_pipeline, preprocess_from_dataframe
 from detect import AnomalyDetector
 from alerts import AlertManager, AlertSeverity
 
@@ -39,6 +44,9 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, 'data')
 PROCESSED_DIR = os.path.join(DATA_DIR, 'processed')
 BASELINE_DIR = os.path.join(DATA_DIR, 'baseline')
+
+capture_stop_event = threading.Event()
+state_lock = threading.Lock()
 
 # =============================================================================
 # Initialize Flask
@@ -74,80 +82,210 @@ state = {
         'email_alerts': True,
         'console_alerts': True,
         'file_logging': True,
-    }
+    },
+    'capture': {
+        'live_enabled': False,
+        'running': False,
+        'interface': None,
+        'source': 'sample',
+        'last_batch_packets': 0,
+        'last_batch_flows': 0,
+        'last_error': None,
+        'last_update': None,
+    },
 }
 
 
+def _train_detector_from_arrays(X, features, labels):
+    """Train detector on full X; uses 70% split for fitting (same as original)."""
+    detector = AnomalyDetector(
+        sigma_multiplier=state['settings']['sigma_multiplier'],
+        n_clusters=state['settings']['n_clusters'],
+    )
+    np.random.seed(42)
+    n = len(X)
+    indices = np.random.permutation(n)
+    split = int(0.7 * n)
+    X_train = X[indices[:split]]
+    labels_train = labels[indices[:split]] if labels is not None else None
+    detector.train(X_train, features, labels_train)
+    return detector
+
+
+def _run_detection_and_alerts(preprocessor, detector, X, features, labels, max_alert_rows=50):
+    """Run combined detect, metrics, and seed alerts; mutates state detector fields."""
+    results = detector.detect(X, features)
+    metrics = None
+    if labels is not None:
+        metrics = detector.evaluate(results['predictions'], labels)
+
+    alert_df = preprocessor.feature_df
+    if alert_df is not None and len(alert_df) > 0:
+        anomaly_indices = np.where(results['is_anomalous'])[0][:max_alert_rows]
+        for idx in anomaly_indices:
+            if idx < len(alert_df):
+                row = alert_df.iloc[idx]
+                state['alert_manager'].generate_alert(
+                    alert_type=str(getattr(row, 'attack_type', 'Unknown')),
+                    source_ip=str(getattr(row, 'src_ip', 'unknown')),
+                    target_ip=str(getattr(row, 'dst_ip', 'unknown')),
+                    protocol=str(getattr(row, 'protocol', 'unknown')),
+                    anomaly_score=float(results['anomaly_scores'][idx]),
+                    packet_count=int(getattr(row, 'packet_count', 0)),
+                )
+
+    detector.save_model()
+    return results, metrics
+
+
+def bootstrap_from_sample_data():
+    """Load or generate sample CSV, preprocess, train detector, and populate state."""
+    sample_path = os.path.join(PROCESSED_DIR, 'sample_traffic.csv')
+    if not os.path.exists(sample_path):
+        logger.info("Generating sample traffic data...")
+        generate_sample_data(num_records=5000, attack_ratio=0.15, output_path=sample_path)
+
+    logger.info("Preprocessing sample data...")
+    preprocessor, X, features, labels = preprocess_pipeline(sample_path)
+    state['preprocessor'] = preprocessor
+    state['feature_matrix'] = X
+    state['feature_names'] = features
+    state['labels'] = labels
+    state['traffic_df'] = preprocessor.feature_df
+
+    logger.info("Training anomaly detector (sample)...")
+    detector = _train_detector_from_arrays(X, features, labels)
+    state['detector'] = detector
+
+    logger.info("Running initial detection...")
+    results, metrics = _run_detection_and_alerts(preprocessor, detector, X, features, labels)
+    state['detection_results'] = results
+    state['metrics'] = metrics
+
+    state['capture']['source'] = 'sample'
+    state['is_initialized'] = True
+    logger.info("✅ System initialized from sample data.")
+
+
+def live_wifi_capture_loop():
+    """
+    Periodically capture IP traffic on the default-route interface (usually your
+    active Wi‑Fi NIC). Requires sufficient privileges (e.g. sudo on macOS/Linux).
+    """
+    iface = os.environ.get('CAPTURE_INTERFACE') or get_default_capture_interface()
+    window = int(os.environ.get('CAPTURE_WINDOW_SEC', '12'))
+    sleep_between = float(os.environ.get('CAPTURE_INTERVAL_SEC', '2'))
+    min_flows = int(os.environ.get('LIVE_CAPTURE_MIN_FLOWS', '20'))
+
+    state['capture']['interface'] = iface
+    state['capture']['live_enabled'] = True
+    state['capture']['running'] = True
+    failed_rounds = 0
+    max_fail_before_msg = 12
+
+    logger.info(
+        "Live Wi‑Fi capture thread started (iface=%s, window=%ss, min_flows=%s). "
+        "Use CAPTURE_INTERFACE to override the NIC.",
+        iface or 'default',
+        window,
+        min_flows,
+    )
+
+    while not capture_stop_event.is_set():
+        try:
+            capturer = PacketCapture(interface=iface)
+            packets = capturer.capture_live(duration=window, bpf_filter=None)
+            pkt_df = capturer.extract_features(packets)
+            flow_df = packet_dataframe_to_flows(pkt_df)
+
+            with state_lock:
+                state['capture']['last_batch_packets'] = len(pkt_df)
+                state['capture']['last_batch_flows'] = len(flow_df)
+                state['capture']['last_error'] = None
+                state['capture']['last_update'] = datetime.now().isoformat()
+
+            if len(flow_df) < min_flows:
+                failed_rounds += 1
+                if failed_rounds % max_fail_before_msg == 0:
+                    logger.warning(
+                        "Live capture: only %s flows (need %s). Generate traffic or lower "
+                        "LIVE_CAPTURE_MIN_FLOWS. If you see permission errors, run the API with sudo.",
+                        len(flow_df),
+                        min_flows,
+                    )
+                time.sleep(sleep_between)
+                continue
+
+            failed_rounds = 0
+            preprocessor, X, features, labels = preprocess_from_dataframe(flow_df)
+            detector = _train_detector_from_arrays(X, features, labels)
+
+            with state_lock:
+                state['preprocessor'] = preprocessor
+                state['feature_matrix'] = X
+                state['feature_names'] = features
+                state['labels'] = labels
+                state['traffic_df'] = preprocessor.feature_df
+                state['detector'] = detector
+                results, metrics = _run_detection_and_alerts(
+                    preprocessor, detector, X, features, labels, max_alert_rows=15
+                )
+                state['detection_results'] = results
+                state['metrics'] = metrics
+                state['capture']['source'] = 'live_wifi'
+                state['is_initialized'] = True
+
+            logger.info(
+                "Live Wi‑Fi batch ingested: %s packets → %s flows; model updated.",
+                len(pkt_df),
+                len(flow_df),
+            )
+
+        except PermissionError as exc:
+            failed_rounds += 1
+            with state_lock:
+                state['capture']['last_error'] = (
+                    f"Permission denied ({exc}). On macOS/Linux run: sudo python … api_server.py"
+                )
+            logger.error(state['capture']['last_error'])
+            time.sleep(max(sleep_between, 5))
+        except Exception as exc:  # noqa: BLE001
+            failed_rounds += 1
+            err_msg = str(exc)
+            with state_lock:
+                state['capture']['last_error'] = err_msg
+            logger.error("Live capture error: %s", exc, exc_info=True)
+            time.sleep(max(sleep_between, 3))
+
+    state['capture']['running'] = False
+    logger.info("Live Wi‑Fi capture thread stopped.")
+
+
 def initialize_system():
-    """Initialize the detection system with sample data."""
+    """Initialize the detection system (sample data, and optionally live Wi‑Fi ingest)."""
     logger.info("Initializing anomaly detection system...")
 
     try:
-        # Step 1: Generate sample data if not exists
-        sample_path = os.path.join(PROCESSED_DIR, 'sample_traffic.csv')
-        if not os.path.exists(sample_path):
-            logger.info("Generating sample traffic data...")
-            generate_sample_data(num_records=5000, attack_ratio=0.15, output_path=sample_path)
+        use_live = os.environ.get('USE_LIVE_WIFI_CAPTURE', '').lower() in ('1', 'true', 'yes')
 
-        # Step 2: Preprocess
-        logger.info("Preprocessing data...")
-        preprocessor, X, features, labels = preprocess_pipeline(sample_path)
-        state['preprocessor'] = preprocessor
-        state['feature_matrix'] = X
-        state['feature_names'] = features
-        state['labels'] = labels
-        state['traffic_df'] = preprocessor.feature_df
+        if use_live and not SCAPY_AVAILABLE:
+            logger.warning(
+                "USE_LIVE_WIFI_CAPTURE is set but Scapy is not available. Install scapy to enable live capture."
+            )
 
-        # Step 3: Train detector
-        logger.info("Training anomaly detector...")
-        detector = AnomalyDetector(
-            sigma_multiplier=state['settings']['sigma_multiplier'],
-            n_clusters=state['settings']['n_clusters'],
-        )
+        bootstrap_from_sample_data()
 
-        # Split for training
-        np.random.seed(42)
-        n = len(X)
-        indices = np.random.permutation(n)
-        split = int(0.7 * n)
-        X_train = X[indices[:split]]
-        labels_train = labels[indices[:split]] if labels is not None else None
+        if use_live and SCAPY_AVAILABLE:
+            state['capture']['live_enabled'] = True
+            threading.Thread(target=live_wifi_capture_loop, daemon=True).start()
 
-        detector.train(X_train, features, labels_train)
-        state['detector'] = detector
-
-        # Step 4: Run detection on full dataset
-        logger.info("Running initial detection...")
-        results = detector.detect(X, features)
-        state['detection_results'] = results
-
-        # Step 5: Evaluate
-        if labels is not None:
-            metrics = detector.evaluate(results['predictions'], labels)
-            state['metrics'] = metrics
-
-        # Step 6: Generate initial alerts
-        alert_df = state['traffic_df']
-        if alert_df is not None and len(alert_df) > 0:
-            # Generate alerts for first batch of anomalies
-            anomaly_indices = np.where(results['is_anomalous'])[0][:50]
-            for idx in anomaly_indices:
-                if idx < len(alert_df):
-                    row = alert_df.iloc[idx]
-                    state['alert_manager'].generate_alert(
-                        alert_type=str(getattr(row, 'attack_type', 'Unknown')),
-                        source_ip=str(getattr(row, 'src_ip', 'unknown')),
-                        target_ip=str(getattr(row, 'dst_ip', 'unknown')),
-                        protocol=str(getattr(row, 'protocol', 'unknown')),
-                        anomaly_score=float(results['anomaly_scores'][idx]),
-                        packet_count=int(getattr(row, 'packet_count', 0)),
-                    )
-
-        # Save models
-        detector.save_model()
-
-        state['is_initialized'] = True
-        logger.info("✅ System initialized successfully!")
+        if use_live and SCAPY_AVAILABLE:
+            logger.info(
+                "Live Wi‑Fi ingest enabled: traffic from the default-route NIC will replace "
+                "the model when LIVE_CAPTURE_MIN_FLOWS is met (see /api/capture/status)."
+            )
+        else:
+            logger.info("✅ System ready (sample data). Set USE_LIVE_WIFI_CAPTURE=1 for live Wi‑Fi NIC capture.")
 
     except Exception as e:
         logger.error(f"Initialization failed: {e}")
@@ -169,6 +307,31 @@ def get_status():
         'uptime': f"{int(uptime // 3600)}h {int((uptime % 3600) // 60)}m {int(uptime % 60)}s",
         'initialized': state['is_initialized'],
         'system_start': state['system_start'].isoformat(),
+    })
+
+
+@app.route('/api/capture/status', methods=['GET'])
+def get_capture_status():
+    """Live Wi‑Fi / NIC capture status (default route interface = usual egress, e.g. Wi‑Fi)."""
+    default_iface = get_default_capture_interface()
+    return jsonify({
+        'scapy_available': SCAPY_AVAILABLE,
+        'live_thread_running': state['capture']['running'],
+        'live_enabled_flag': state['capture']['live_enabled'],
+        'data_source': state['capture']['source'],
+        'resolved_interface': state['capture']['interface'],
+        'default_route_interface': default_iface,
+        'last_batch_packets': state['capture']['last_batch_packets'],
+        'last_batch_flows': state['capture']['last_batch_flows'],
+        'last_error': state['capture']['last_error'],
+        'last_update': state['capture']['last_update'],
+        'env': {
+            'USE_LIVE_WIFI_CAPTURE': os.environ.get('USE_LIVE_WIFI_CAPTURE', ''),
+            'CAPTURE_INTERFACE': os.environ.get('CAPTURE_INTERFACE', ''),
+            'CAPTURE_WINDOW_SEC': os.environ.get('CAPTURE_WINDOW_SEC', '12'),
+            'CAPTURE_INTERVAL_SEC': os.environ.get('CAPTURE_INTERVAL_SEC', '2'),
+            'LIVE_CAPTURE_MIN_FLOWS': os.environ.get('LIVE_CAPTURE_MIN_FLOWS', '20'),
+        },
     })
 
 

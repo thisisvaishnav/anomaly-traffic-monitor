@@ -34,6 +34,102 @@ RAW_DATA_DIR = os.path.join(BASE_DIR, 'data', 'raw')
 PROCESSED_DATA_DIR = os.path.join(BASE_DIR, 'data', 'processed')
 
 
+def get_default_capture_interface():
+    """
+    Return the interface used by the default IPv4 route (typical when traffic
+    egresses over Wi‑Fi). Falls back to Scapy's default interface.
+
+    This is IP-level capture on that NIC (not 802.11 monitor mode).
+
+    Returns:
+        str | None: Interface name, e.g. ``en0`` (macOS), ``wlan0`` (Linux),
+        or a Windows Npcap adapter name.
+    """
+    if not SCAPY_AVAILABLE:
+        return None
+
+    try:
+        from scapy.all import conf as _conf
+
+        rt = _conf.route.route('0.0.0.0')
+        if rt is not None and len(rt) >= 4 and rt[3]:
+            return rt[3]
+    except Exception as exc:  # noqa: BLE001 — best-effort across OSes
+        logger.debug('Could not resolve default route iface: %s', exc)
+
+    try:
+        from scapy.all import conf as _conf
+
+        iface = _conf.iface
+        if iface is not None:
+            return iface.name if hasattr(iface, 'name') else str(iface)
+    except Exception:
+        pass
+
+    return None
+
+
+def packet_dataframe_to_flows(packet_df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Aggregate packet-level rows (from ``extract_features``) into flow-level rows
+    compatible with the preprocessing pipeline (packet_count, byte_count, etc.).
+    """
+    if packet_df.empty:
+        return pd.DataFrame()
+
+    df = packet_df.copy()
+    if 'timestamp' not in df.columns:
+        return pd.DataFrame()
+
+    df['timestamp'] = pd.to_datetime(df['timestamp'], errors='coerce')
+    df = df.dropna(subset=['timestamp'])
+
+    for col in ('src_port', 'dst_port'):
+        if col not in df.columns:
+            df[col] = 0
+        df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0).astype(int)
+
+    for col in ('src_ip', 'dst_ip', 'protocol'):
+        if col not in df.columns:
+            df[col] = ''
+
+    rows = []
+    group_keys = ['src_ip', 'dst_ip', 'src_port', 'dst_port', 'protocol']
+    for _, sub in df.groupby(group_keys, dropna=False):
+        sub = sub.sort_values('timestamp')
+        ts_min = sub['timestamp'].min()
+        ts_max = sub['timestamp'].max()
+        dur = (ts_max - ts_min).total_seconds()
+        if dur <= 0:
+            dur = 0.001
+
+        pkt_count = len(sub)
+
+        ttl_vals = sub['ttl'].dropna() if 'ttl' in sub.columns else pd.Series(dtype=float)
+        ttl_mean = int(round(ttl_vals.mean())) if len(ttl_vals) > 0 else 64
+
+        rows.append({
+            'timestamp': ts_max,
+            'src_ip': sub['src_ip'].iloc[0],
+            'dst_ip': sub['dst_ip'].iloc[0],
+            'src_port': int(sub['src_port'].iloc[0]),
+            'dst_port': int(sub['dst_port'].iloc[0]),
+            'protocol': sub['protocol'].iloc[0],
+            'packet_size': int(round(sub['packet_size'].mean())) if 'packet_size' in sub.columns else 0,
+            'ttl': ttl_mean,
+            'flags': sub.sort_values('timestamp')['flags'].iloc[0]
+            if 'flags' in sub.columns
+            else '',
+            'packet_count': pkt_count,
+            'byte_count': int(sub['packet_size'].sum()) if 'packet_size' in sub.columns else 0,
+            'flow_duration': round(dur, 6),
+            'label': 'normal',
+            'attack_type': 'none',
+        })
+
+    return pd.DataFrame(rows)
+
+
 class PacketCapture:
     """
     Captures live network packets using Scapy.
@@ -486,7 +582,10 @@ if __name__ == '__main__':
     args = parser.parse_args()
 
     if args.command == 'capture':
-        capturer = PacketCapture(interface=args.interface)
+        iface = args.interface or get_default_capture_interface()
+        if iface:
+            logger.info('Using capture interface: %s', iface)
+        capturer = PacketCapture(interface=iface)
         capturer.capture_live(duration=args.duration, packet_count=args.count, bpf_filter=args.filter)
         capturer.save_pcap(filename=args.output)
         capturer.packets_to_csv()

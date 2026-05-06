@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { Radio, Filter, Pause, Play, Download } from 'lucide-react';
 import {
@@ -6,7 +6,47 @@ import {
   ResponsiveContainer, PieChart, Pie, Cell,
 } from 'recharts';
 import { generatePacketRow, generateTrafficTimeSeries, generateProtocolDistribution } from '../data/mockData';
+import { fetchApi } from '../config/api';
 import './TrafficMonitor.css';
+
+const PROTOCOL_COLORS = {
+  TCP: '#00d4ff',
+  UDP: '#00ff88',
+  HTTP: '#a855f7',
+  HTTPS: '#ffaa00',
+  DNS: '#ff4466',
+  ICMP: '#8892a4',
+  SSH: '#6366f1',
+  FTP: '#ec4899',
+};
+
+const buildProtocolDistributionFromPackets = (rows) => {
+  const counts = {};
+  for (const p of rows) {
+    const name = p.protocol || 'Other';
+    counts[name] = (counts[name] || 0) + 1;
+  }
+  return Object.entries(counts).map(([name, value]) => ({
+    name,
+    value,
+    color: PROTOCOL_COLORS[name] || '#8892a4',
+  }));
+};
+
+const mapTrafficPacket = (p) => ({
+  id: p.id,
+  timestamp:
+    String(p.timestamp ?? '')
+      .split(' ')
+      .slice(1)
+      .join(' ')
+      .slice(0, 12) || String(p.timestamp ?? ''),
+  srcIP: p.src_ip,
+  dstIP: p.dst_ip,
+  protocol: p.protocol,
+  size: p.packet_size,
+  status: p.status === 'anomaly' ? 'anomaly' : 'normal',
+});
 
 const container = {
   hidden: { opacity: 0 },
@@ -21,23 +61,64 @@ const item = {
 export default function TrafficMonitor() {
   const [packets, setPackets] = useState(() => Array.from({ length: 25 }, generatePacketRow));
   const [trafficData, setTrafficData] = useState(generateTrafficTimeSeries());
-  const [protocolData] = useState(generateProtocolDistribution());
+  const [protocolData, setProtocolData] = useState(generateProtocolDistribution());
   const [isCapturing, setIsCapturing] = useState(true);
   const [filter, setFilter] = useState('all');
   const tableRef = useRef(null);
+  const chartPointsRef = useRef([]);
+  const lastFetchRef = useRef(null);
 
-  useEffect(() => {
+  const pollTraffic = useCallback(async () => {
     if (!isCapturing) return;
-    const interval = setInterval(() => {
-      setPackets(prev => {
+    try {
+      const data = await fetchApi('/api/traffic?limit=80');
+      const mapped = (data.packets ?? []).map(mapTrafficPacket);
+      setPackets((prev) => (mapped.length > 0 ? mapped : prev));
+
+      setProtocolData(
+        mapped.length > 0 ? buildProtocolDistributionFromPackets(mapped) : generateProtocolDistribution(),
+      );
+
+      const now = Date.now();
+      const prev = lastFetchRef.current;
+      let rate = mapped.length;
+      if (prev && now > prev.t) {
+        const dt = (now - prev.t) / 1000;
+        rate = Math.max(0, (mapped.length - prev.n) / dt) + mapped.length * 0.01;
+      }
+      lastFetchRef.current = { t: now, n: mapped.length };
+
+      const timeStr = new Date().toLocaleTimeString('en-US', {
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      chartPointsRef.current = [
+        ...chartPointsRef.current.slice(-59),
+        { time: timeStr, packets: Math.max(1, Math.round(rate)) },
+      ];
+      setTrafficData(
+        chartPointsRef.current.length >= 1 ? [...chartPointsRef.current] : generateTrafficTimeSeries(),
+      );
+    } catch {
+      lastFetchRef.current = null;
+      chartPointsRef.current = [];
+      setPackets((prev) => {
         const newPacket = generatePacketRow();
-        const updated = [newPacket, ...prev.slice(0, 49)];
-        return updated;
+        return [newPacket, ...prev.slice(0, 49)];
       });
       setTrafficData(generateTrafficTimeSeries());
-    }, 1500);
-    return () => clearInterval(interval);
+      setProtocolData(generateProtocolDistribution());
+    }
   }, [isCapturing]);
+
+  useEffect(() => {
+    if (!isCapturing) return undefined;
+    pollTraffic();
+    const t = setInterval(pollTraffic, 2500);
+    return () => clearInterval(t);
+  }, [isCapturing, pollTraffic]);
 
   const filteredPackets = filter === 'all'
     ? packets
